@@ -8,7 +8,7 @@ import sys
 import os
 import json
 import requests
-
+import argparse
 logger = logging.getLogger(__name__.replace("_", ""))
 
 # Not to be confused with APP_TOKEN
@@ -25,7 +25,12 @@ class App:
         self.APP_TOKEN = None
         self.oauth = None
         self.user_token = None
+
+        # Parse CLI args first so they can influence logging level / poll interval
+        # before anything else (logging setup, token validation, etc.) happens.
+        self.args = self.argument_parser()
         self.setup_logging()
+
         logger.info("App started")
 
         if self.load_app_token():
@@ -33,7 +38,7 @@ class App:
             self.shutdown()
         else:
             logger.debug("Read APP_TOKEN from .env")
-
+        
         self.SVclient = SoundviaClient.from_token(self.APP_TOKEN)
         try:
             status = self.SVclient.get_status()
@@ -218,6 +223,48 @@ class App:
                 details="Idling",
                 act_type=discordrpc.Activity.Listening,
             )
+
+    def argument_parser(self) -> argparse.Namespace:
+        global USER_TOKEN_CACHE
+        parser = argparse.ArgumentParser(description="Soundvia Discord Rich Presence")
+        parser.add_argument(
+            "--verbose-logging",
+            action="store_true",
+            help="Enable DEBUG-level logging (default: INFO).",
+        )
+        parser.add_argument(
+            "--poll-interval",
+            type=int,
+            default=None,
+            metavar="SECONDS",
+            help="Seconds between now-playing polls (default: 15). "
+                 "Discord rate-limits activity updates to roughly once every 15s, "
+                 "so values below that may be throttled.",
+        )
+        parser.add_argument(
+            "--app-token-cache",
+            "--user-token-cache",
+            dest="user_token_cache",
+            default=None,
+            metavar="PATH",
+            help=f"Path to the cached user token file (default: {USER_TOKEN_CACHE}).",
+        )
+        args = parser.parse_args()
+
+        if args.verbose_logging:
+            self.logging_level = logging.DEBUG
+
+        if args.poll_interval is not None:
+            if args.poll_interval <= 0:
+                parser.error("--poll-interval must be a positive integer")
+            if args.poll_interval < 15:
+                logger.warning("--poll-interval is set below 15 seconds; Discord may throttle updates.")
+            self.poll_interval = args.poll_interval
+
+        if args.user_token_cache:
+            USER_TOKEN_CACHE = args.user_token_cache
+
+        return args
 
     def shutdown(self, wait_seconds: int = 3, status_code: int = 1):
         time.sleep(wait_seconds)
