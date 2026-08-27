@@ -2,6 +2,7 @@ from soundvia import SoundviaClient, SoundviaOAuth, SoundviaToken, SoundviaAuthE
 from dotenv import load_dotenv
 from urllib.parse import urlparse
 import discordrpc
+from discordrpc import utils
 import logging
 import time
 import sys
@@ -52,7 +53,7 @@ class App:
             self.shutdown()
 
         self.setup_user_auth()
-        self.SVclient = SoundviaClient.from_token(self.user_token.access_token)
+        self.SVclient = SoundviaClient.from_token(self.user_token.access_token, app_token=self.APP_TOKEN)
 
         try:
             self.start_discord_presence()
@@ -183,7 +184,7 @@ class App:
                 logger.debug("User token expired (or forced), refreshing...")
                 self.user_token = self.oauth.refresh(self.user_token)
                 self._save_cached_user_token(self.user_token)
-                self.SVclient = SoundviaClient.from_token(self.user_token.access_token)
+                self.SVclient = SoundviaClient.from_token(self.user_token.access_token, app_token=self.APP_TOKEN)
                 logger.debug("User token refreshed successfully.")
                 return
             except SoundviaAuthError:
@@ -195,12 +196,13 @@ class App:
             self.oauth, scopes=["user.read", "library.read", "now-listening.read"], port=port
         )
         self._save_cached_user_token(self.user_token)
-        self.SVclient = SoundviaClient.from_token(self.user_token.access_token)
+        self.SVclient = SoundviaClient.from_token(self.user_token.access_token, app_token=self.APP_TOKEN)
 
     def update_now_playing(self):
         self._ensure_valid_user_token()
         try:
             now_listening = self.SVclient.get_now_listening().json()
+            logger.debug(f"Now-listening data: {now_listening}")
         except requests.exceptions.HTTPError as e:
             if e.response is not None and e.response.status_code == 401:
                 logger.debug("Got 401 despite token looking valid -- forcing refresh and retrying once.")
@@ -208,21 +210,50 @@ class App:
                 now_listening = self.SVclient.get_now_listening().json()
             else:
                 raise
-
-        logger.debug("Polling for now-playing data...")
-        if now_listening["is_listening"]:
-            self.rpc.set_activity(
-                details=now_listening['title'],
-                state=f"by {now_listening['artist_name']}",
-                large_image=now_listening['cover_art'],
-                small_image="https://cdn.discordapp.com/app-icons/1522642631472185465/e08d3dc26698a2d6f428f71a6bda1413.png?size=256&quot",
-                act_type=discordrpc.Activity.Listening,
-            )
-        else:
+            
+        # If not listening, set idle and reset last track ID
+        if not now_listening.get("is_listening", False):
             self.rpc.set_activity(
                 details="Idling",
                 act_type=discordrpc.Activity.Listening,
             )
+            self._last_track_id = None
+            return
+    
+        track_id = now_listening.get("track_id")
+        if track_id is None:
+            logger.warning("No track_id in now_listening response, skipping update.")
+            return
+    
+        # Fetch track details (fallback to 15s duration on failure)
+        try:
+            track_details = self.SVclient.get_track_details(track_id).json()
+            logger.debug(f"Track_details: {track_details}")
+            if not track_details.get("ok", False):
+                logger.warning(f"Failed to fetch track details: {track_details.get('error', 'Unknown error')}")
+                track_details = {"track": {"duration_seconds": 15}}
+        except requests.exceptions.HTTPError as e:
+            logger.warning(f"Failed to fetch track details: {e}")
+            track_details = {"track": {"duration_seconds": 15}}
+    
+        logger.debug("Polling for now-playing data...")
+    
+        # Update only when the track ID changes
+        if track_id != getattr(self, "_last_track_id", None):
+            duration = track_details["track"]["duration_seconds"]
+            progress = discordrpc.utils.progress_bar(current=0, duration=int(duration))
+            self.rpc.set_activity(
+                details=now_listening.get("title", "Unknown Title"),
+                state=f"by {now_listening.get('artist_name', 'Unknown Artist')}",
+                large_image=now_listening.get("cover_art", ""),
+                small_image="https://cdn.discordapp.com/app-icons/1522642631472185465/e08d3dc26698a2d6f428f71a6bda1413.png?size=256",
+                act_type=discordrpc.Activity.Listening,
+                ts_start=progress["ts_start"],
+                ts_end=progress["ts_end"],
+            )
+            self._last_track_id = track_id
+        else:
+            logger.debug("Track is still playing, no update needed.")
 
     def argument_parser(self) -> argparse.Namespace:
         global USER_TOKEN_CACHE

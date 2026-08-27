@@ -173,8 +173,15 @@ class SoundviaClient:
     Thin wrapper for calling authenticated soundvia.eu API endpoints.
     """
 
-    def __init__(self, token: SoundviaToken):
+class SoundviaClient:
+    """
+    Thin wrapper for calling authenticated soundvia.eu API endpoints.
+    """
+
+    def __init__(self, token: SoundviaToken, app_token: Optional[str] = None):
         self.token = token
+        self.user_token = token.access_token
+        self.app_token = app_token
         self.session = requests.Session()
         self.session.headers.update({
             "Authorization": f"{token.token_type} {token.access_token}",
@@ -182,12 +189,29 @@ class SoundviaClient:
         })
 
     @classmethod
-    def from_token(cls, access_token: str, token_type: str = "Bearer") -> "SoundviaClient":
+    def from_token(
+        cls, access_token: str, token_type: str = "Bearer", app_token: Optional[str] = None
+    ) -> "SoundviaClient":
         """
         Convenience constructor for when you already have a bearer token
         (e.g. a static app token) and don't need the full OAuth exchange.
+
+        `app_token` is separate from `access_token` -- pass it when this
+        client also needs to hit app-token-only endpoints like
+        /api/v1/tracks/{id} while the client itself is otherwise operating
+        as the user.
         """
-        return cls(SoundviaToken(access_token=access_token, token_type=token_type))
+        return cls(SoundviaToken(access_token=access_token, token_type=token_type), app_token=app_token)
+
+    def set_app_token(self, app_token: str):
+        self.app_token = app_token
+
+    def set_user_token(self, token: SoundviaToken):
+        self.token = token
+        self.user_token = token.access_token
+        self.session.headers.update({
+            "Authorization": f"{token.token_type} {token.access_token}",
+        })
 
     def _get(self, path: str, **kwargs) -> dict:
         resp = self.session.get(f"{BASE_URL}{path}", **kwargs)
@@ -229,6 +253,19 @@ class SoundviaClient:
             },
         )
         return resp
+
+    def get_track_details(self, track_id: str) -> requests.Response:
+        if not self.app_token:
+            raise SoundviaAuthError("app_token is not set on this client -- call set_app_token() first.")
+        resp = requests.get(
+            f"{BASE_URL}/api/v1/tracks/{track_id}",
+            headers={
+                "Authorization": f"Bearer {self.app_token}",
+                "Accept": "application/json"
+            }
+        )
+        return resp
+    
 
 class _OAuthCallbackHandler(BaseHTTPRequestHandler):
     """Captures the ?code=&state= (or ?error=) redirect from soundvia."""
