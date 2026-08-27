@@ -76,7 +76,6 @@ On first run, a browser window opens asking you to log in and approve access. Af
     - [x] Token exchange
     - [x] Now listening
 - [x] Update README to include new usage method
-- [ ] Move hardcoded values to a config.json file
 
 ## Troubleshooting
 
